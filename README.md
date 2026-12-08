@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Forja
 
-## Getting Started
+Um projeto de software por vez. A Forja gera um projeto completo (requisitos, arquitetura, stack, modelo de dados, design e milestones), acompanha o desenvolvimento e só libera o próximo quando o atual passa nos critérios de aceite.
 
-First, run the development server:
+Desenho da solução: [arquitetura v0](https://claude.ai/artifact/1LHj4UYtF8tzst21JaC1yL).
+
+## Princípios
+
+- **1 projeto em aberto por usuário**, garantido no banco (índice único parcial em `projects`).
+- **Validação por evidência**, não por autodeclaração. Cada critério de aceite declara como será verificado (`repository`, `ci`, `deploy`, `acceptance_test`, `llm_review`). Revisão por LLM nunca é a única evidência obrigatória de um milestone.
+- **Spec como contrato**: gerado pela Claude API com structured outputs a partir de um schema Zod (`src/lib/spec/schema.ts`), validado de novo no servidor e persistido de forma atômica (`persist_generated_spec`).
+
+## Stack
+
+Next.js 16 (App Router, Cache Components, PWA) · Supabase (Postgres, Auth GitHub, RLS) · Claude API (`claude-opus-5-5`) · Vercel.
+
+## Fases
+
+| Fase | Entrega | Status |
+|---|---|---|
+| F0 | Login GitHub, onboarding, geração do spec, página do projeto, milestones com gate (evidência manual provisória) | Este PR |
+| F1 | GitHub App + webhooks, evidência automática de commits e CI | Próxima |
+| F2 | Check-in diário, revisão por LLM com rubrica, health check do deploy | |
+| F3 | Testes de aceite gerados pela plataforma rodando em sandbox, portfólio público | |
+
+## Rodando localmente
 
 ```bash
+cp .env.example .env.local   # preencha as chaves
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### Supabase
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Crie um projeto e aplique `supabase/migrations/` (`npx supabase db push` ou SQL Editor).
+2. Em Authentication > Providers, habilite **GitHub** (OAuth App com callback `https://<project-ref>.supabase.co/auth/v1/callback`).
+3. Em Authentication > URL Configuration, adicione `http://localhost:3000/auth/callback` e a URL de produção em Redirect URLs.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### Claude API
 
-## Learn More
+`ANTHROPIC_API_KEY` no `.env.local`. O modelo pode ser trocado com `SPEC_MODEL`.
 
-To learn more about Next.js, take a look at the following resources:
+## Scripts
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Comando | O que faz |
+|---|---|
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Gera tipos de rota do Next e roda `tsc` |
+| `npm test` | Vitest: schema do spec + migrations reais rodando em PGlite |
+| `npm run build` | Build de produção |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Limitações conhecidas da F0
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- A geração roda em `after()` (best-effort). Se o processo cair, o projeto é marcado como falho após 15 min e pode ser gerado de novo. Na F1 isso vai para uma fila durável.
+- Evidência de critério é registrada manualmente e fica marcada como `manual`. A coleta automática entra na F1.
+- Diagramas Mermaid aparecem como código; renderização visual fica para depois.
