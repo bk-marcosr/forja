@@ -2,9 +2,13 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PUBLIC_PATHS = ["/", "/login", "/auth/callback"];
+// Rotas de máquina: autenticam por assinatura HMAC ou Bearer secret, não por sessão.
+const MACHINE_PATHS = ["/api/github/webhook", "/api/jobs/run"];
 
 /** Renova a sessão do Supabase a cada request e protege as rotas autenticadas. */
 export async function proxy(request: NextRequest) {
+  if (MACHINE_PATHS.includes(request.nextUrl.pathname)) return NextResponse.next();
+
   let response = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -27,12 +31,13 @@ export async function proxy(request: NextRequest) {
   // getClaims valida o JWT; não confiar em getSession no servidor.
   const { data } = await supabase.auth.getClaims();
   const isAuthenticated = Boolean(data?.claims?.sub);
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
   if (!isAuthenticated && !PUBLIC_PATHS.includes(pathname)) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
-    loginUrl.searchParams.set("next", pathname);
+    loginUrl.search = "";
+    loginUrl.searchParams.set("next", `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
 

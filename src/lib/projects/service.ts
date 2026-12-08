@@ -1,11 +1,10 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { generateProjectSpec, SpecGenerationError } from "@/lib/spec/generate";
-import type { ProjectSpec } from "@/lib/spec/schema";
-import type { Json } from "@/lib/supabase/database.types";
+import { enqueueJob } from "@/lib/jobs/queue";
 
 export const MAX_REROLLS = 2;
-const GENERATION_TIMEOUT_MS = 15 * 60 * 1000;
+// Folga para 3 tentativas com backoff (cada geração leva alguns minutos).
+const GENERATION_TIMEOUT_MS = 45 * 60 * 1000;
 
 export class DomainError extends Error {
   constructor(message: string) {
@@ -20,8 +19,8 @@ function isUniqueViolation(error: { code?: string } | null): boolean {
 }
 
 /**
- * Cria a linha do projeto em 'generating'. A geração roda depois (after()),
- * para a request responder na hora. O índice único garante 1 projeto em aberto.
+ * Cria o projeto em 'generating' e enfileira a geração (job durável, com retry).
+ * O índice único garante 1 projeto em aberto.
  */
 export async function createGeneratingProject(userId: string, rerollIndex = 0): Promise<string> {
   const db = createAdminClient();
@@ -44,69 +43,18 @@ export async function createGeneratingProject(userId: string, rerollIndex = 0): 
     throw new DomainError("Você já tem um projeto em aberto. Conclua ou abandone antes de pedir outro.");
   }
   if (error) throw new Error(`Falha ao criar projeto: ${error.message}`);
+
+  try {
+    await enqueueJob("generate_spec", { projectId: data.id, userId });
+  } catch (enqueueError) {
+    // Sem job o projeto ficaria preso em 'generating' bloqueando o usuário.
+    await db.from("projects").update({ status: "failed", generation_error: "Falha ao agendar a geração." }).eq("id", data.id);
+    throw enqueueError;
+  }
   return data.id;
 }
 
-/** Job de geração: lê contexto, chama a LLM e persiste de forma atômica via RPC. */
-export async function runSpecGeneration(projectId: string, userId: string): Promise<void> {
-  const db = createAdminClient();
-
-  try {
-    const [{ data: profile, error: pErr }, { data: past, error: hErr }, { data: project, error: prErr }] =
-      await Promise.all([
-        db.from("profiles").select("level, known_stacks, learning_goals, hours_per_week").eq("id", userId).single(),
-        db
-          .from("projects")
-          .select("title, status, project_specs(spec)")
-          .eq("user_id", userId)
-          .in("status", ["completed", "abandoned", "rejected", "active"])
-          .not("title", "is", null)
-          .order("created_at", { ascending: false })
-          .limit(20),
-        db.from("projects").select("reroll_index").eq("id", projectId).eq("user_id", userId).single(),
-      ]);
-    if (pErr || hErr || prErr) throw new Error(pErr?.message ?? hErr?.message ?? prErr?.message);
-
-    const history = (past ?? []).map((p) => {
-      const specRow = Array.isArray(p.project_specs) ? p.project_specs[0] : null;
-      const spec = specRow?.spec as Partial<ProjectSpec> | undefined;
-      return {
-        title: p.title ?? "",
-        status: p.status,
-        stack: (spec?.stack ?? []).map((s) => s.choice),
-      };
-    });
-
-    const result = await generateProjectSpec({
-      level: profile.level,
-      knownStacks: profile.known_stacks,
-      learningGoals: profile.learning_goals,
-      hoursPerWeek: profile.hours_per_week,
-      history,
-      rerollIndex: project.reroll_index,
-    });
-
-    const { error: rpcError } = await db.rpc("persist_generated_spec", {
-      p_project_id: projectId,
-      p_model: result.model,
-      p_spec: result.spec as unknown as Json,
-      p_input_tokens: result.inputTokens,
-      p_output_tokens: result.outputTokens,
-    });
-    if (rpcError) throw new Error(`Falha ao salvar spec: ${rpcError.message}`);
-  } catch (error) {
-    const message =
-      error instanceof SpecGenerationError ? error.message : "Erro interno ao gerar o projeto. Tente novamente.";
-    console.error("[spec-generation]", { projectId, error });
-    await db
-      .from("projects")
-      .update({ status: "failed", generation_error: message })
-      .eq("id", projectId)
-      .eq("status", "generating");
-  }
-}
-
-/** after() é best-effort: se o processo morrer, o projeto fica preso. Marca como falho após o timeout. */
+/** Rede de segurança: se o worker nunca concluir (ex.: cron desligado), libera o usuário após o timeout. */
 export async function expireStaleGeneration(userId: string): Promise<void> {
   const db = createAdminClient();
   const cutoff = new Date(Date.now() - GENERATION_TIMEOUT_MS).toISOString();
@@ -214,9 +162,16 @@ export async function toggleTask(taskId: string, userId: string, done: boolean):
   if (updError) throw new Error(`Falha ao atualizar tarefa: ${updError.message}`);
 }
 
+/** Tipos com coletor automático: não aceitam evidência manual. */
+export const AUTOMATED_EVIDENCE_KINDS = ["ci", "repository"] as const;
+
+export function acceptsManualEvidence(kind: string): boolean {
+  return !(AUTOMATED_EVIDENCE_KINDS as readonly string[]).includes(kind);
+}
+
 /**
- * F0: confirmação manual de critério (provisória, marcada como 'manual').
- * Na F1 este caminho só fica liberado para critérios sem coletor automático.
+ * Evidência manual: só para critérios cujo coletor ainda não existe
+ * (deploy, acceptance_test, llm_review). CI e repositório vêm do GitHub.
  */
 export async function confirmCriterionManually(criterionId: string, userId: string, note: string): Promise<void> {
   const db = createAdminClient();
@@ -227,6 +182,9 @@ export async function confirmCriterionManually(criterionId: string, userId: stri
     .maybeSingle();
   if (error) throw new Error(`Falha ao ler critério: ${error.message}`);
   if (!criterion) throw new DomainError("Critério não encontrado.");
+  if (!acceptsManualEvidence(criterion.evidence_kind)) {
+    throw new DomainError("Este critério é validado automaticamente pelo GitHub (CI ou commits).");
+  }
   const milestone = await getOpenMilestoneForUser(criterion.milestone_id, userId);
 
   const trimmed = note.trim();
@@ -236,50 +194,17 @@ export async function confirmCriterionManually(criterionId: string, userId: stri
     criterion_id: criterionId,
     kind: "manual",
     passed: true,
-    source: "user",
+    source: `manual:${crypto.randomUUID()}`,
     payload: { note: trimmed, intendedKind: criterion.evidence_kind },
   });
   if (insError) throw new Error(`Falha ao registrar evidência: ${insError.message}`);
 
-  await evaluateMilestoneGate(milestone.id, milestone.project_id, milestone.position);
+  await evaluateMilestoneGate(milestone.id);
 }
 
-/** Gate: todos os critérios obrigatórios com evidência aprovada => fecha o milestone e abre o próximo. */
-async function evaluateMilestoneGate(milestoneId: string, projectId: string, position: number): Promise<void> {
-  const db = createAdminClient();
-  const { data: criteria, error } = await db
-    .from("acceptance_criteria")
-    .select("id, required, evidence(passed)")
-    .eq("milestone_id", milestoneId);
+/** Gate avaliado no banco (fonte única para evidência manual e automática). */
+export async function evaluateMilestoneGate(milestoneId: string): Promise<string> {
+  const { data, error } = await createAdminClient().rpc("evaluate_milestone_gate", { p_milestone_id: milestoneId });
   if (error) throw new Error(`Falha ao avaliar gate: ${error.message}`);
-
-  const allRequiredPassed = (criteria ?? [])
-    .filter((c) => c.required)
-    .every((c) => (c.evidence ?? []).some((e) => e.passed));
-  if (!allRequiredPassed) return;
-
-  const now = new Date().toISOString();
-  const { error: passError } = await db
-    .from("milestones")
-    .update({ status: "passed", passed_at: now })
-    .eq("id", milestoneId)
-    .eq("status", "open");
-  if (passError) throw new Error(`Falha ao fechar milestone: ${passError.message}`);
-
-  const { data: next, error: nextError } = await db
-    .from("milestones")
-    .update({ status: "open" })
-    .eq("project_id", projectId)
-    .eq("position", position + 1)
-    .select("id");
-  if (nextError) throw new Error(`Falha ao abrir próximo milestone: ${nextError.message}`);
-
-  if (!next || next.length === 0) {
-    const { error: doneError } = await db
-      .from("projects")
-      .update({ status: "completed", completed_at: now })
-      .eq("id", projectId)
-      .eq("status", "active");
-    if (doneError) throw new Error(`Falha ao concluir projeto: ${doneError.message}`);
-  }
+  return data;
 }
