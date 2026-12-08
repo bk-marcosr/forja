@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { acceptProposal, rerollProposal } from "@/app/actions";
 import { requireUserId } from "@/lib/auth";
-import { MAX_REROLLS, expireStaleGeneration } from "@/lib/projects/service";
+import { MAX_REROLLS, acceptsManualEvidence, expireStaleGeneration } from "@/lib/projects/service";
 import { EVIDENCE_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/projects/labels";
 import { ProjectSpecSchema, type ProjectSpec } from "@/lib/spec/schema";
 import { createClient } from "@/lib/supabase/server";
@@ -11,6 +11,7 @@ import { GenerationPoller } from "@/components/generation-poller";
 import { Badge, Card, CodeBlock, Skeleton } from "@/components/ui";
 import { AbandonForm, ManualEvidenceForm, TaskToggle } from "./progress-forms";
 import { SpecView } from "./spec-view";
+import { RepositoryCard } from "./repository-card";
 
 export const metadata = { title: "Projeto" };
 export const maxDuration = 800;
@@ -26,8 +27,8 @@ async function loadProject(projectId: string, userId: string) {
        project_specs(spec, version, model),
        milestones(id, position, title, goal, status,
          tasks(id, position, title, description, estimate_hours, done_at),
-         acceptance_criteria(id, position, description, gherkin, evidence_kind, required,
-           evidence(id, kind, passed, payload, created_at)))`,
+         acceptance_criteria(id, code, position, description, gherkin, evidence_kind, required,
+           evidence(id, seq, kind, passed, payload, source, created_at)))`,
     )
     .eq("id", projectId)
     .eq("user_id", userId)
@@ -54,7 +55,9 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
     .map((m) => ({
       ...m,
       tasks: [...m.tasks].sort((a, b) => a.position - b.position),
-      acceptance_criteria: [...m.acceptance_criteria].sort((a, b) => a.position - b.position),
+      acceptance_criteria: [...m.acceptance_criteria]
+        .sort((a, b) => a.position - b.position)
+        .map((c) => ({ ...c, latest: [...c.evidence].sort((a, b) => b.seq - a.seq)[0] ?? null })),
     }));
 
   const isActive = project.status === "active";
@@ -115,12 +118,18 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
         </Card>
       )}
 
+      {isActive && (
+        <div id="repositorio">
+          <RepositoryCard projectId={project.id} userId={userId} />
+        </div>
+      )}
+
       {milestones.length > 0 && (
         <Card title="Milestones">
           {isActive && (
             <p className="mb-4 rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs text-muted">
-              Validação provisória: nesta versão as evidências são registradas manualmente. A coleta automática (GitHub App,
-              CI e deploy) substitui este passo na próxima fase.
+              Critérios de CI e de repositório são validados automaticamente pelo GitHub. Deploy, teste de aceite e revisão
+              ainda aceitam evidência manual até os coletores dessas fases ficarem prontos.
             </p>
           )}
           <ol className="space-y-4">
@@ -157,11 +166,16 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
                   <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Critérios de aceite</h4>
                   <ul className="space-y-3">
                     {m.acceptance_criteria.map((c) => {
-                      const passed = c.evidence.some((e) => e.passed);
+                      const passed = c.latest?.passed === true;
+                      const failedLast = c.latest?.passed === false;
+                      const manual = acceptsManualEvidence(c.evidence_kind);
                       return (
                         <li key={c.id} className="rounded-md border border-border p-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className={passed ? "text-ok" : "text-muted"}>{passed ? "✓" : "○"}</span>
+                            <span className={passed ? "text-ok" : failedLast ? "text-danger" : "text-muted"}>
+                              {passed ? "✓" : failedLast ? "✗" : "○"}
+                            </span>
+                            <code className="font-mono text-xs text-accent">AC-{c.code}</code>
                             <p className="flex-1 text-sm">{c.description}</p>
                             <Badge>{EVIDENCE_LABEL[c.evidence_kind]}</Badge>
                             {!c.required && <Badge>Opcional</Badge>}
@@ -174,7 +188,25 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
                               </div>
                             </details>
                           )}
-                          {open && !passed && <ManualEvidenceForm projectId={project.id} criterionId={c.id} />}
+                          {open && !passed && manual && <ManualEvidenceForm projectId={project.id} criterionId={c.id} />}
+                          {open && !passed && !manual && (
+                            <p className="mt-2 text-xs text-muted">
+                              {failedLast ? "Último CI falhou neste critério. " : ""}
+                              {c.evidence_kind === "ci"
+                                ? `Aguardando CI verde com testes marcados [AC-${c.code}].`
+                                : `Aguardando commit na branch padrão citando [AC-${c.code}].`}
+                            </p>
+                          )}
+                          {c.latest && typeof c.latest.payload === "object" && c.latest.payload && "runUrl" in c.latest.payload && (
+                            <a
+                              href={String(c.latest.payload.runUrl)}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-1 inline-block text-xs text-muted hover:text-fg"
+                            >
+                              Ver execução do CI
+                            </a>
+                          )}
                         </li>
                       );
                     })}

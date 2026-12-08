@@ -5,6 +5,7 @@ export type Json = string | number | boolean | null | { [key: string]: Json | un
 type SkillLevel = "iniciante" | "intermediario" | "avancado";
 type ProjectStatus = "generating" | "proposed" | "active" | "completed" | "abandoned" | "rejected" | "failed";
 type MilestoneStatus = "locked" | "open" | "validating" | "passed";
+type JobStatus = "queued" | "running" | "done" | "failed";
 type EvidenceKind = "manual" | "repository" | "ci" | "deploy" | "acceptance_test" | "llm_review";
 
 export type Database = {
@@ -184,9 +185,11 @@ export type Database = {
           gherkin: string | null;
           evidence_kind: EvidenceKind;
           required: boolean;
+          code: string;
         };
         Insert: {
           id?: string;
+          code?: string;
           milestone_id: string;
           position: number;
           description: string;
@@ -214,6 +217,7 @@ export type Database = {
           payload: Json;
           source: string;
           created_at: string;
+          seq: number;
         };
         Insert: {
           id?: string;
@@ -234,6 +238,63 @@ export type Database = {
           },
         ];
       };
+      github_installations: {
+        Row: { installation_id: number; user_id: string; account_login: string; created_at: string };
+        Insert: { installation_id: number; user_id: string; account_login: string };
+        Update: Partial<Database["public"]["Tables"]["github_installations"]["Insert"]>;
+        Relationships: [];
+      };
+      repo_links: {
+        Row: {
+          project_id: string;
+          installation_id: number;
+          repo_id: number;
+          repo_full_name: string;
+          default_branch: string;
+          linked_at: string;
+        };
+        Insert: {
+          project_id: string;
+          installation_id: number;
+          repo_id: number;
+          repo_full_name: string;
+          default_branch: string;
+        };
+        Update: Partial<Database["public"]["Tables"]["repo_links"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "repo_links_project_id_fkey";
+            columns: ["project_id"];
+            isOneToOne: true;
+            referencedRelation: "projects";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      webhook_deliveries: {
+        Row: { delivery_id: string; event: string; received_at: string };
+        Insert: { delivery_id: string; event: string };
+        Update: Partial<Database["public"]["Tables"]["webhook_deliveries"]["Insert"]>;
+        Relationships: [];
+      };
+      jobs: {
+        Row: {
+          id: number;
+          kind: string;
+          payload: Json;
+          status: JobStatus;
+          attempts: number;
+          max_attempts: number;
+          run_after: string;
+          locked_at: string | null;
+          last_error: string | null;
+          created_at: string;
+          finished_at: string | null;
+        };
+        Insert: { kind: string; payload?: Json; max_attempts?: number; run_after?: string };
+        Update: Partial<Database["public"]["Tables"]["jobs"]["Insert"]>;
+        Relationships: [];
+      };
     };
     Views: { [_ in never]: never };
     Functions: {
@@ -247,12 +308,20 @@ export type Database = {
         };
         Returns: undefined;
       };
+      claim_jobs: {
+        Args: { p_limit: number; p_lock_timeout?: string };
+        Returns: Database["public"]["Tables"]["jobs"]["Row"][];
+      };
+      complete_job: { Args: { p_job_id: number }; Returns: undefined };
+      fail_job: { Args: { p_job_id: number; p_error: string; p_retryable: boolean }; Returns: boolean };
+      evaluate_milestone_gate: { Args: { p_milestone_id: string }; Returns: string };
     };
     Enums: {
       skill_level: SkillLevel;
       project_status: ProjectStatus;
       milestone_status: MilestoneStatus;
       evidence_kind: EvidenceKind;
+      job_status: JobStatus;
     };
     CompositeTypes: { [_ in never]: never };
   };

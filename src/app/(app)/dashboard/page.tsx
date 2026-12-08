@@ -13,7 +13,9 @@ export const metadata = { title: "Painel" };
 // A geração do spec roda em after() dentro da Server Action desta página.
 export const maxDuration = 800;
 
-async function DashboardContent() {
+async function DashboardContent({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = await searchParams;
+  const githubError = typeof params.github_error === "string" ? params.github_error.slice(0, 200) : null;
   const userId = await requireUserId();
   await expireStaleGeneration(userId);
   const supabase = await createClient();
@@ -44,6 +46,12 @@ async function DashboardContent() {
           Editar perfil
         </Link>
       </div>
+
+      {githubError && (
+        <p role="alert" className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger">
+          {githubError}
+        </p>
+      )}
 
       {open ? (
         <Card title="Projeto atual" actions={<Badge tone={STATUS_TONE[open.status]}>{STATUS_LABEL[open.status]}</Badge>}>
@@ -79,10 +87,10 @@ async function DashboardContent() {
   );
 }
 
-export default function DashboardPage() {
+export default function DashboardPage(props: PageProps<"/dashboard">) {
   return (
     <Suspense fallback={<Skeleton lines={5} />}>
-      <DashboardContent />
+      <DashboardContent searchParams={props.searchParams} />
     </Suspense>
   );
 }

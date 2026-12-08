@@ -1,35 +1,12 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { PGlite } from "@electric-sql/pglite";
-import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
+import type { PGlite } from "@electric-sql/pglite";
 import { buildSpec } from "./fixtures";
-
-// Simula o mínimo do Supabase (roles e schema auth) para rodar as migrations reais.
-const SUPABASE_STUB = `
-  create role anon; create role authenticated; create role service_role;
-  create schema auth;
-  create table auth.users (id uuid primary key, raw_user_meta_data jsonb not null default '{}'::jsonb);
-  create function auth.uid() returns uuid language sql stable as $$
-    select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
-  $$;
-`;
-
-const MIGRATIONS_DIR = join(__dirname, "..", "supabase", "migrations");
-const USER_ID = "11111111-1111-1111-1111-111111111111";
+import { USER_ID, createTestDb } from "./db";
 
 let db: PGlite;
 
 beforeEach(async () => {
-  db = new PGlite({ extensions: { pgcrypto } });
-  await db.exec(SUPABASE_STUB);
-  for (const file of readdirSync(MIGRATIONS_DIR).sort()) {
-    await db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
-  }
-  await db.query(`insert into auth.users (id, raw_user_meta_data) values ($1, $2)`, [
-    USER_ID,
-    JSON.stringify({ user_name: "dev", full_name: "Dev Teste" }),
-  ]);
+  db = await createTestDb();
 });
 
 async function createProject(status = "generating"): Promise<string> {

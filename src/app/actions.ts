@@ -13,9 +13,10 @@ import {
   confirmCriterionManually,
   createGeneratingProject,
   rejectAndReroll,
-  runSpecGeneration,
   toggleTask,
 } from "@/lib/projects/service";
+import { linkRepository } from "@/lib/github/installations";
+import { runWorker } from "@/lib/jobs/worker";
 
 export type ActionState = { error: string | null };
 
@@ -64,8 +65,9 @@ export async function saveOnboarding(_prev: ActionState, formData: FormData): Pr
   redirect("/dashboard");
 }
 
-function scheduleGeneration(projectId: string, userId: string) {
-  after(() => runSpecGeneration(projectId, userId));
+/** O job já está na fila (durável). Isto só antecipa o processamento; o cron cobre falhas. */
+function kickWorker() {
+  after(() => runWorker({ limit: 1 }).catch((error) => console.error("[action] worker", error)));
 }
 
 export async function requestProject(): Promise<ActionState> {
@@ -76,7 +78,7 @@ export async function requestProject(): Promise<ActionState> {
   } catch (error) {
     return toActionError(error, "request-project");
   }
-  scheduleGeneration(projectId, userId);
+  kickWorker();
   redirect(`/projects/${projectId}`);
 }
 
@@ -105,7 +107,7 @@ export async function rerollProposal(_prev: ActionState, formData: FormData): Pr
   } catch (error) {
     return toActionError(error, "reroll");
   }
-  scheduleGeneration(newId, userId);
+  kickWorker();
   redirect(`/projects/${newId}`);
 }
 
@@ -144,6 +146,20 @@ export async function submitManualEvidence(_prev: ActionState, formData: FormDat
     await confirmCriterionManually(criterionId.data, userId, String(formData.get("note") ?? ""));
   } catch (error) {
     return toActionError(error, "evidence");
+  }
+  revalidatePath(`/projects/${projectId.data}`);
+  return { error: null };
+}
+
+export async function linkRepo(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  const repoId = z.coerce.number().int().positive().safeParse(formData.get("repoId"));
+  if (!projectId.success || !repoId.success) return { error: "Selecione um repositório." };
+  try {
+    await linkRepository(userId, projectId.data, repoId.data);
+  } catch (error) {
+    return toActionError(error, "link-repo");
   }
   revalidatePath(`/projects/${projectId.data}`);
   return { error: null };
