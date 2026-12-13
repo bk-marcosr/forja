@@ -119,6 +119,7 @@ ${existing?.user_note ?? "sem nota"}
     model: serverEnv().CHECKIN_MODEL,
     effort: "low",
     maxTokens: 4000,
+    timeoutMs: 120_000,
   });
   const checkin = { ...result.data, risks: result.data.risks.slice(0, 3) };
 

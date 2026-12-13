@@ -1,4 +1,5 @@
 import "server-only";
+import { MAX_PLAN_GENERATIONS } from "@/lib/acceptance/schema";
 import { localDay, MAX_CHECKIN_GENERATIONS_PER_DAY } from "@/lib/checkin/schema";
 import { serverEnv } from "@/lib/env";
 import { GithubApiError, installationRequest } from "@/lib/github/client";
@@ -109,4 +110,104 @@ export async function saveCheckinNote(userId: string, projectId: string, rawNote
     { dedupeKey: `daily_checkin:${projectId}:${day}` },
   );
   return queued !== null;
+}
+
+// ---------------------------------------------------------------------------
+// Testes de aceite
+// ---------------------------------------------------------------------------
+
+async function openMilestoneId(projectId: string): Promise<string> {
+  const { data, error } = await createAdminClient()
+    .from("milestones")
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("status", "open")
+    .maybeSingle();
+  if (error) throw new Error(`Falha ao ler milestone: ${error.message}`);
+  if (!data) throw new DomainError("Nenhum milestone aberto.");
+  return data.id;
+}
+
+/** Agenda a execução dos testes de aceite do milestone aberto contra o deploy. */
+export async function runAcceptance(userId: string, projectId: string): Promise<void> {
+  await requireActiveProject(projectId, userId);
+  const db = createAdminClient();
+  const { data: project, error } = await db.from("projects").select("deploy_url").eq("id", projectId).single();
+  if (error) throw new Error(`Falha ao ler projeto: ${error.message}`);
+  if (!project.deploy_url) throw new DomainError("Informe a URL do deploy antes de rodar os testes de aceite.");
+
+  const milestoneId = await openMilestoneId(projectId);
+  const queued = await enqueueJob("run_acceptance", { projectId, milestoneId }, { dedupeKey: `run_acceptance:${milestoneId}` });
+  if (queued === null) throw new DomainError("Os testes de aceite já estão rodando.");
+}
+
+/**
+ * Descarta o plano atual de um critério e pede outro, com uma dica do dev
+ * (ex.: "o login é POST /auth/login com {email, senha}"). Limite por critério.
+ */
+export async function regenerateAcceptancePlan(userId: string, projectId: string, criterionId: string, rawHint: string): Promise<void> {
+  await requireActiveProject(projectId, userId);
+  const hint = rawHint.trim();
+  if (hint.length < 10) throw new DomainError("Explique em pelo menos 10 caracteres o que o plano errou.");
+  if (hint.length > 1000) throw new DomainError("A dica pode ter no máximo 1000 caracteres.");
+
+  const db = createAdminClient();
+  const milestoneId = await openMilestoneId(projectId);
+  const { data: plan, error } = await db
+    .from("acceptance_plans")
+    .select("generation_count, acceptance_criteria!inner(milestone_id)")
+    .eq("criterion_id", criterionId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (error) throw new Error(`Falha ao ler plano: ${error.message}`);
+  if (!plan) throw new DomainError("Este critério ainda não tem plano. Rode os testes de aceite primeiro.");
+  const criterion = Array.isArray(plan.acceptance_criteria) ? plan.acceptance_criteria[0] : plan.acceptance_criteria;
+  if (criterion?.milestone_id !== milestoneId) throw new DomainError("Só é possível refazer planos do milestone aberto.");
+  if (plan.generation_count >= MAX_PLAN_GENERATIONS) {
+    throw new DomainError(`Limite de ${MAX_PLAN_GENERATIONS} gerações para este critério atingido.`);
+  }
+
+  const { error: updError } = await db
+    .from("acceptance_plans")
+    .update({ stale: true, dev_hint: hint })
+    .eq("criterion_id", criterionId);
+  if (updError) throw new Error(`Falha ao atualizar plano: ${updError.message}`);
+  await enqueueJob("run_acceptance", { projectId, milestoneId }, { dedupeKey: `run_acceptance:${milestoneId}` });
+}
+
+const HeaderNameSchema = /^[A-Za-z0-9-]{1,64}$/;
+const FORBIDDEN_CREDENTIAL_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection", "cookie2"]);
+
+/** Salva (ou remove, com valor vazio) o cabeçalho de autenticação da conta de teste. O valor nunca volta ao cliente. */
+export async function saveTestCredential(userId: string, projectId: string, rawName: string, rawValue: string): Promise<boolean> {
+  await requireActiveProject(projectId, userId);
+  const db = createAdminClient();
+  const value = rawValue.trim();
+  if (!value) {
+    const { error } = await db.from("project_test_credentials").delete().eq("project_id", projectId);
+    if (error) throw new Error(`Falha ao remover credencial: ${error.message}`);
+    return false;
+  }
+  const name = rawName.trim() || "Authorization";
+  if (!HeaderNameSchema.test(name) || FORBIDDEN_CREDENTIAL_HEADERS.has(name.toLowerCase())) {
+    throw new DomainError("Nome de cabeçalho inválido.");
+  }
+  if (value.length > 4096 || /[\r\n]/.test(value)) throw new DomainError("Valor de cabeçalho inválido.");
+
+  const { error } = await db
+    .from("project_test_credentials")
+    .upsert({ project_id: projectId, header_name: name, header_value: value }, { onConflict: "project_id" });
+  if (error) throw new Error(`Falha ao salvar credencial: ${error.message}`);
+  return true;
+}
+
+/** Só o nome do cabeçalho (para a UI saber se há credencial). */
+export async function getTestCredentialName(projectId: string): Promise<string | null> {
+  const { data, error } = await createAdminClient()
+    .from("project_test_credentials")
+    .select("header_name")
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (error) throw new Error(`Falha ao ler credencial: ${error.message}`);
+  return data?.header_name ?? null;
 }

@@ -10,8 +10,8 @@ import { Badge, Card, Skeleton } from "@/components/ui";
 import { STATUS_LABEL, STATUS_TONE } from "@/lib/projects/labels";
 
 export const metadata = { title: "Painel" };
-// A geração do spec roda em after() dentro da Server Action desta página.
-export const maxDuration = 800;
+// A Server Action desta página dispara o worker em after(), que herda este limite.
+export const maxDuration = 300;
 
 async function DashboardContent({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
@@ -42,9 +42,14 @@ async function DashboardContent({ searchParams }: { searchParams: Promise<Record
           <h1 className="text-2xl font-semibold">Olá{profile.display_name ? `, ${profile.display_name.split(" ")[0]}` : ""}</h1>
           <p className="text-sm text-muted">Um projeto por vez. O próximo só sai quando este passar no gate final.</p>
         </div>
-        <Link href="/onboarding" className="text-sm text-muted hover:text-fg">
-          Editar perfil
-        </Link>
+        <div className="flex gap-4 text-sm text-muted">
+          <Link href="/onboarding" className="hover:text-fg">
+            Editar perfil
+          </Link>
+          <Link href="/settings" className="hover:text-fg">
+            Portfólio
+          </Link>
+        </div>
       </div>
 
       {githubError && (

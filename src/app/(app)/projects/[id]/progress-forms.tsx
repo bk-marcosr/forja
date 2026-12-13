@@ -1,6 +1,6 @@
 "use client";
 
-import { abandon, setTaskDone, submitManualEvidence } from "@/app/actions";
+import { abandon, setTaskDone } from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui";
 
@@ -25,23 +25,6 @@ export function TaskToggle({ projectId, taskId, done, disabled }: { projectId: s
             {done ? "✓" : ""}
           </button>
         </>
-      )}
-    </ActionForm>
-  );
-}
-
-export function ManualEvidenceForm({ projectId, criterionId }: { projectId: string; criterionId: string }) {
-  return (
-    <ActionForm action={submitManualEvidence} className="mt-2">
-      {(pending) => (
-        <div className="flex gap-2">
-          <input type="hidden" name="projectId" value={projectId} />
-          <input type="hidden" name="criterionId" value={criterionId} />
-          <input name="note" required minLength={5} placeholder="Link do commit, PR, run do CI ou URL do deploy" className={INPUT} />
-          <Button pending={pending} variant="secondary" pendingLabel="...">
-            Registrar
-          </Button>
-        </div>
       )}
     </ActionForm>
   );

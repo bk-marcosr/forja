@@ -2,6 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PUBLIC_PATHS = ["/", "/login", "/auth/callback"];
+// Portfólios públicos: /u/<login>
+const PUBLIC_PREFIXES = ["/u/"];
 // Rotas de máquina: autenticam por assinatura HMAC ou Bearer secret, não por sessão.
 const MACHINE_PATHS = ["/api/github/webhook", "/api/jobs/run"];
 
@@ -33,7 +35,8 @@ export async function proxy(request: NextRequest) {
   const isAuthenticated = Boolean(data?.claims?.sub);
   const { pathname, search } = request.nextUrl;
 
-  if (!isAuthenticated && !PUBLIC_PATHS.includes(pathname)) {
+  const isPublic = PUBLIC_PATHS.includes(pathname) || PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  if (!isAuthenticated && !isPublic) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.search = "";

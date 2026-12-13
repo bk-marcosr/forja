@@ -3,8 +3,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { enqueueJob } from "@/lib/jobs/queue";
 
 export const MAX_REROLLS = 2;
-// Folga para 3 tentativas com backoff (cada geração leva alguns minutos).
-const GENERATION_TIMEOUT_MS = 45 * 60 * 1000;
+// A geração roda via Message Batches (normalmente minutos; o job espera até ~3 h).
+const GENERATION_TIMEOUT_MS = 3 * 60 * 60 * 1000;
 
 export class DomainError extends Error {
   constructor(message: string) {
@@ -131,7 +131,7 @@ export async function abandonProject(projectId: string, userId: string, reason: 
   if (error) throw new Error(`Falha ao abandonar projeto: ${error.message}`);
 }
 
-/** Garante que a tarefa/critério pertence a um milestone aberto de um projeto ativo do usuário. */
+/** Garante que a tarefa pertence a um milestone aberto de um projeto ativo do usuário. */
 async function getOpenMilestoneForUser(milestoneId: string, userId: string) {
   const db = createAdminClient();
   const { data, error } = await db
@@ -162,47 +162,7 @@ export async function toggleTask(taskId: string, userId: string, done: boolean):
   if (updError) throw new Error(`Falha ao atualizar tarefa: ${updError.message}`);
 }
 
-/** Tipos com coletor automático: não aceitam evidência manual. */
-export const AUTOMATED_EVIDENCE_KINDS = ["ci", "repository", "deploy", "llm_review"] as const;
-
-export function acceptsManualEvidence(kind: string): boolean {
-  return !(AUTOMATED_EVIDENCE_KINDS as readonly string[]).includes(kind);
-}
-
-/**
- * Evidência manual: só para critérios cujo coletor ainda não existe (acceptance_test).
- * CI e repositório vêm do GitHub, deploy do health check e llm_review da revisão.
- */
-export async function confirmCriterionManually(criterionId: string, userId: string, note: string): Promise<void> {
-  const db = createAdminClient();
-  const { data: criterion, error } = await db
-    .from("acceptance_criteria")
-    .select("id, milestone_id, evidence_kind")
-    .eq("id", criterionId)
-    .maybeSingle();
-  if (error) throw new Error(`Falha ao ler critério: ${error.message}`);
-  if (!criterion) throw new DomainError("Critério não encontrado.");
-  if (!acceptsManualEvidence(criterion.evidence_kind)) {
-    throw new DomainError("Este critério é validado automaticamente pela Forja.");
-  }
-  const milestone = await getOpenMilestoneForUser(criterion.milestone_id, userId);
-
-  const trimmed = note.trim();
-  if (trimmed.length < 5) throw new DomainError("Descreva a evidência (link do commit, PR, URL ou print).");
-
-  const { error: insError } = await db.from("evidence").insert({
-    criterion_id: criterionId,
-    kind: "manual",
-    passed: true,
-    source: `manual:${crypto.randomUUID()}`,
-    payload: { note: trimmed, intendedKind: criterion.evidence_kind },
-  });
-  if (insError) throw new Error(`Falha ao registrar evidência: ${insError.message}`);
-
-  await evaluateMilestoneGate(milestone.id);
-}
-
-/** Gate avaliado no banco (fonte única para evidência manual e automática). */
+/** Gate avaliado no banco (fonte única de verdade para todos os coletores). */
 export async function evaluateMilestoneGate(milestoneId: string): Promise<string> {
   const { data, error } = await createAdminClient().rpc("evaluate_milestone_gate", { p_milestone_id: milestoneId });
   if (error) throw new Error(`Falha ao avaliar gate: ${error.message}`);

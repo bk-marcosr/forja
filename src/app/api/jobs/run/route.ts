@@ -4,7 +4,8 @@ import { serverEnv } from "@/lib/env";
 import { runWorker } from "@/lib/jobs/worker";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const maxDuration = 800;
+// Vercel Hobby permite até 300 s; o worker para de iniciar jobs após 60 s e cada job cabe em ~200 s.
+export const maxDuration = 300;
 
 function authorized(request: NextRequest): boolean {
   const secret = process.env.CRON_SECRET;
@@ -23,7 +24,7 @@ async function handle(request: NextRequest) {
       p_timezone: serverEnv().APP_TIMEZONE,
     });
     if (error) console.error("[jobs/run] enqueue_periodic_jobs", error);
-    const result = await runWorker({ limit: 5 });
+    const result = await runWorker({ limit: 10, budgetMs: 60_000 });
     return NextResponse.json({ ...result, scheduled: scheduled ?? 0 });
   } catch (error) {
     console.error("[jobs/run]", error);

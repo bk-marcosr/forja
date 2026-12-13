@@ -2,22 +2,25 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { acceptProposal, rerollProposal } from "@/app/actions";
 import { requireUserId } from "@/lib/auth";
-import { MAX_REROLLS, acceptsManualEvidence, expireStaleGeneration } from "@/lib/projects/service";
+import { MAX_REROLLS, expireStaleGeneration } from "@/lib/projects/service";
 import { EVIDENCE_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/projects/labels";
 import { ProjectSpecSchema, type ProjectSpec } from "@/lib/spec/schema";
 import { createClient } from "@/lib/supabase/server";
 import { ActionButton } from "@/components/action-button";
 import { GenerationPoller } from "@/components/generation-poller";
 import { Badge, Card, CodeBlock, Skeleton } from "@/components/ui";
-import { AbandonForm, ManualEvidenceForm, TaskToggle } from "./progress-forms";
+import { AbandonForm, TaskToggle } from "./progress-forms";
 import { SpecView } from "./spec-view";
 import { RepositoryCard } from "./repository-card";
 import { DeployCard } from "./deploy-card";
 import { CheckinCard } from "./checkin-card";
 import { ReviewCard } from "./review-card";
+import { AcceptanceCard } from "./acceptance-card";
+import { AcceptanceDetail, type StoredPlanRow } from "./acceptance-detail";
 
 export const metadata = { title: "Projeto" };
-export const maxDuration = 800;
+// after(runWorker) das Server Actions herda este limite (máx. do Vercel Hobby).
+export const maxDuration = 300;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,9 +34,21 @@ function waitingMessage(kind: string, code: string, failedLast: boolean): string
       return failedLast ? "O último health check do deploy falhou." : "Aguardando health check do deploy (informe a URL no card Deploy).";
     case "llm_review":
       return failedLast ? "A última revisão não considerou o critério cumprido." : "Aguardando revisão de código após CI verde.";
+    case "acceptance_test":
+      return failedLast ? "O último teste de aceite falhou." : "Aguardando teste de aceite contra o deploy.";
     default:
       return "Aguardando validação.";
   }
+}
+
+async function loadPlans(projectId: string): Promise<Map<string, NonNullable<StoredPlanRow>>> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("acceptance_plans")
+    .select("criterion_id, plan, generation_count, stale")
+    .eq("project_id", projectId);
+  if (error) throw new Error(`Falha ao carregar planos de aceite: ${error.message}`);
+  return new Map((data ?? []).map((row) => [row.criterion_id, row]));
 }
 
 async function loadProject(projectId: string, userId: string) {
@@ -61,7 +76,7 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
 
   const userId = await requireUserId();
   await expireStaleGeneration(userId);
-  const project = await loadProject(id, userId);
+  const [project, plans] = await Promise.all([loadProject(id, userId), loadPlans(id)]);
   if (!project) notFound();
 
   const specRow = [...(project.project_specs ?? [])].sort((a, b) => b.version - a.version)[0];
@@ -79,6 +94,8 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
     }));
 
   const isActive = project.status === "active";
+  const openMilestone = milestones.find((m) => m.status === "open");
+  const hasAcceptance = Boolean(openMilestone?.acceptance_criteria.some((c) => c.evidence_kind === "acceptance_test"));
 
   return (
     <div className="space-y-6">
@@ -145,6 +162,7 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
             </div>
             <DeployCard projectId={project.id} />
           </div>
+          <AcceptanceCard projectId={project.id} hasCriteria={hasAcceptance} />
           <ReviewCard projectId={project.id} />
         </>
       )}
@@ -153,8 +171,8 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
         <Card title="Milestones">
           {isActive && (
             <p className="mb-4 rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs text-muted">
-              CI e repositório são validados pelo GitHub, deploy pelo health check e revisão pela LLM (que nunca aprova um
-              milestone sozinha). Teste de aceite ainda aceita evidência manual até o executor ficar pronto.
+              Nada aqui é autodeclarado: CI e repositório são validados pelo GitHub, deploy pelo health check, testes de aceite
+              pela própria Forja contra o seu deploy e revisão pela LLM (que nunca aprova um milestone sozinha).
             </p>
           )}
           <ol className="space-y-4">
@@ -193,7 +211,6 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
                     {m.acceptance_criteria.map((c) => {
                       const passed = c.latest?.passed === true;
                       const failedLast = c.latest?.passed === false;
-                      const manual = acceptsManualEvidence(c.evidence_kind);
                       return (
                         <li key={c.id} className="rounded-md border border-border p-3">
                           <div className="flex flex-wrap items-center gap-2">
@@ -213,8 +230,16 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
                               </div>
                             </details>
                           )}
-                          {open && !passed && manual && <ManualEvidenceForm projectId={project.id} criterionId={c.id} />}
-                          {open && !passed && !manual && (
+                          {c.evidence_kind === "acceptance_test" && (
+                            <AcceptanceDetail
+                              projectId={project.id}
+                              criterionId={c.id}
+                              planRow={plans.get(c.id) ?? null}
+                              latestPayload={c.latest?.payload ?? null}
+                              open={open}
+                            />
+                          )}
+                          {open && !passed && c.evidence_kind !== "acceptance_test" && (
                             <p className="mt-2 text-xs text-muted">
                               {waitingMessage(c.evidence_kind, c.code, failedLast)}
                             </p>

@@ -22,6 +22,8 @@ export type Database = {
           learning_goals: string[];
           hours_per_week: number | null;
           onboarded_at: string | null;
+          portfolio_public: boolean;
+          portfolio_bio: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -34,6 +36,8 @@ export type Database = {
           learning_goals?: string[];
           hours_per_week?: number | null;
           onboarded_at?: string | null;
+          portfolio_public?: boolean;
+          portfolio_bio?: string | null;
         };
         Update: Partial<Database["public"]["Tables"]["profiles"]["Insert"]>;
         Relationships: [];
@@ -299,6 +303,8 @@ export type Database = {
           created_at: string;
           finished_at: string | null;
           dedupe_key: string | null;
+          state: Json | null;
+          yields: number;
         };
         Insert: { kind: string; payload?: Json; max_attempts?: number; run_after?: string; dedupe_key?: string | null };
         Update: Partial<Database["public"]["Tables"]["jobs"]["Insert"]>;
@@ -365,6 +371,59 @@ export type Database = {
           },
         ];
       };
+      acceptance_plans: {
+        Row: {
+          criterion_id: string;
+          project_id: string;
+          plan: Json;
+          model: string;
+          dev_hint: string | null;
+          stale: boolean;
+          generation_count: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          criterion_id: string;
+          project_id: string;
+          plan: Json;
+          model: string;
+          dev_hint?: string | null;
+          stale?: boolean;
+          generation_count?: number;
+        };
+        Update: Partial<Database["public"]["Tables"]["acceptance_plans"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "acceptance_plans_criterion_id_fkey";
+            columns: ["criterion_id"];
+            isOneToOne: true;
+            referencedRelation: "acceptance_criteria";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "acceptance_plans_project_id_fkey";
+            columns: ["project_id"];
+            isOneToOne: false;
+            referencedRelation: "projects";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      project_test_credentials: {
+        Row: { project_id: string; header_name: string; header_value: string; updated_at: string };
+        Insert: { project_id: string; header_name: string; header_value: string };
+        Update: Partial<Database["public"]["Tables"]["project_test_credentials"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "project_test_credentials_project_id_fkey";
+            columns: ["project_id"];
+            isOneToOne: true;
+            referencedRelation: "projects";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: { [_ in never]: never };
     Functions: {
@@ -384,7 +443,12 @@ export type Database = {
       };
       complete_job: { Args: { p_job_id: number }; Returns: undefined };
       fail_job: { Args: { p_job_id: number; p_error: string; p_retryable: boolean }; Returns: boolean };
+      reschedule_job: {
+        Args: { p_job_id: number; p_delay_seconds: number; p_state: Json | null; p_max_yields?: number };
+        Returns: boolean;
+      };
       evaluate_milestone_gate: { Args: { p_milestone_id: string }; Returns: string };
+      public_portfolio: { Args: { p_login: string }; Returns: Json };
       enqueue_periodic_jobs: {
         Args: { p_deploy_interval?: string; p_timezone?: string; p_checkin_hour?: number };
         Returns: number;

@@ -2,7 +2,7 @@
 
 import { after } from "next/server";
 import { redirect } from "next/navigation";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { z } from "zod";
 import { requireUserId } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
@@ -10,12 +10,20 @@ import {
   DomainError,
   abandonProject,
   acceptProject,
-  confirmCriterionManually,
   createGeneratingProject,
   rejectAndReroll,
   toggleTask,
 } from "@/lib/projects/service";
-import { recheckDeploy, requestReview, saveCheckinNote, setDeployUrl } from "@/lib/projects/tracking";
+import {
+  recheckDeploy,
+  regenerateAcceptancePlan,
+  requestReview,
+  runAcceptance,
+  saveCheckinNote,
+  saveTestCredential,
+  setDeployUrl,
+} from "@/lib/projects/tracking";
+import { portfolioTag } from "@/lib/portfolio";
 import { linkRepository } from "@/lib/github/installations";
 import { runWorker } from "@/lib/jobs/worker";
 
@@ -139,20 +147,6 @@ export async function setTaskDone(_prev: ActionState, formData: FormData): Promi
   return { error: null };
 }
 
-export async function submitManualEvidence(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const userId = await requireUserId();
-  const criterionId = IdSchema.safeParse(formData.get("criterionId"));
-  const projectId = IdSchema.safeParse(formData.get("projectId"));
-  if (!criterionId.success || !projectId.success) return { error: "Critério inválido." };
-  try {
-    await confirmCriterionManually(criterionId.data, userId, String(formData.get("note") ?? ""));
-  } catch (error) {
-    return toActionError(error, "evidence");
-  }
-  revalidatePath(`/projects/${projectId.data}`);
-  return { error: null };
-}
-
 export async function linkRepo(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const userId = await requireUserId();
   const projectId = IdSchema.safeParse(formData.get("projectId"));
@@ -223,6 +217,82 @@ export async function saveDailyNote(_prev: ActionState, formData: FormData): Pro
   return scheduled
     ? { error: null, notice: "Nota salva. Atualizando o check-in...", poll: true }
     : { error: null, notice: "Nota salva. Limite de check-ins de hoje atingido; ela entra no de amanhã." };
+}
+
+export async function runAcceptanceNow(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  try {
+    await runAcceptance(userId, projectId.data);
+  } catch (error) {
+    return toActionError(error, "acceptance-run");
+  }
+  kickWorker();
+  return { error: null, notice: "Testes de aceite agendados.", poll: true };
+}
+
+export async function regeneratePlan(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  const criterionId = IdSchema.safeParse(formData.get("criterionId"));
+  if (!projectId.success || !criterionId.success) return { error: "Critério inválido." };
+  try {
+    await regenerateAcceptancePlan(userId, projectId.data, criterionId.data, String(formData.get("hint") ?? ""));
+  } catch (error) {
+    return toActionError(error, "acceptance-plan");
+  }
+  kickWorker();
+  return { error: null, notice: "Novo plano pedido. Ele roda em seguida.", poll: true };
+}
+
+export async function saveTestCredentialAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  let saved: boolean;
+  try {
+    saved = await saveTestCredential(
+      userId,
+      projectId.data,
+      String(formData.get("headerName") ?? ""),
+      String(formData.get("headerValue") ?? ""),
+    );
+  } catch (error) {
+    return toActionError(error, "test-credential");
+  }
+  revalidatePath(`/projects/${projectId.data}`);
+  return { error: null, notice: saved ? "Credencial de teste salva." : "Credencial de teste removida." };
+}
+
+const PortfolioSchema = z.object({
+  portfolioPublic: z.boolean(),
+  bio: z.string().trim().max(280),
+});
+
+export async function savePortfolio(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const parsed = PortfolioSchema.safeParse({
+    portfolioPublic: formData.get("portfolioPublic") === "on",
+    bio: String(formData.get("bio") ?? ""),
+  });
+  if (!parsed.success) return { error: "A bio pode ter no máximo 280 caracteres." };
+
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("profiles")
+      .update({ portfolio_public: parsed.data.portfolioPublic, portfolio_bio: parsed.data.bio || null })
+      .eq("id", userId)
+      .select("github_login")
+      .single();
+    if (error) throw new Error(error.message);
+    if (data.github_login) updateTag(portfolioTag(data.github_login));
+  } catch (error) {
+    return toActionError(error, "portfolio");
+  }
+  revalidatePath("/settings");
+  return { error: null, notice: parsed.data.portfolioPublic ? "Portfólio público ativado." : "Portfólio privado." };
 }
 
 export async function signOut(): Promise<void> {
