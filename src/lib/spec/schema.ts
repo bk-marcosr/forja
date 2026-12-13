@@ -15,7 +15,7 @@ const AcceptanceCriterion = z.object({
   evidenceKind: z
     .enum(EVIDENCE_KINDS)
     .describe(
-      "Como a plataforma vai verificar: repository (estrutura/commits), ci (testes no CI), deploy (URL pública responde), acceptance_test (teste E2E/HTTP gerado pela plataforma contra o deploy), llm_review (revisão de código; use só para qualidade, nunca como única evidência de um milestone).",
+      "Como a plataforma vai verificar: repository (estrutura/commits), ci (testes no CI), deploy (URL pública responde), acceptance_test (a plataforma gera e executa requisições HTTP contra a API pública do deploy; use só se o critério for verificável chamando rotas do contrato `api`, incluindo cadastro/login de uma conta de teste se necessário), llm_review (revisão de código; use só para qualidade, nunca como única evidência de um milestone).",
     ),
   required: z.boolean(),
 });

@@ -24,6 +24,7 @@ export const JobPayloads = {
     day: z.iso.date(),
     reason: z.enum(["scheduled", "note"]).default("scheduled"),
   }),
+  run_acceptance: z.object({ projectId: z.uuid(), milestoneId: z.uuid() }),
 } as const;
 
 export type JobKind = keyof typeof JobPayloads;
@@ -38,3 +39,22 @@ export class RetryableJobError extends Error {
 export class PermanentJobError extends Error {
   readonly retryable = false;
 }
+
+/**
+ * Não é falha: o handler pede para voltar depois (ex.: aguardando um batch da
+ * Claude API), guardando `state` para a próxima execução. Não consome tentativa.
+ */
+export class YieldJob extends Error {
+  readonly retryable = true;
+  constructor(
+    readonly delaySeconds: number,
+    readonly state: Record<string, unknown>,
+    readonly maxYields = 500,
+  ) {
+    super(`job reagendado em ${delaySeconds}s`);
+    this.name = "YieldJob";
+  }
+}
+
+/** Estado salvo pela última execução que cedeu a vez (null na primeira). */
+export type JobContext = { state: Record<string, unknown> | null };

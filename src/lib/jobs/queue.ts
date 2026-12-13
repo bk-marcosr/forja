@@ -10,21 +10,30 @@ const MAX_ATTEMPTS: Record<JobKind, number> = {
   check_deploy: 2,
   llm_review: 3,
   daily_checkin: 3,
+  run_acceptance: 2,
 };
 
 /**
  * Enfileira um job. Com dedupeKey, não cria duplicata enquanto houver um igual
  * pendente ou rodando (índice único parcial); nesse caso retorna null.
+ * delaySeconds adia a primeira execução (ex.: esperar o deploy terminar).
  */
 export async function enqueueJob<K extends JobKind>(
   kind: K,
   payload: JobPayload<K>,
-  { dedupeKey }: { dedupeKey?: string } = {},
+  { dedupeKey, delaySeconds }: { dedupeKey?: string; delaySeconds?: number } = {},
 ): Promise<number | null> {
   const parsed = JobPayloads[kind].parse(payload);
+  const runAfter = delaySeconds && delaySeconds > 0 ? new Date(Date.now() + delaySeconds * 1000).toISOString() : undefined;
   const { data, error } = await createAdminClient()
     .from("jobs")
-    .insert({ kind, payload: parsed as Json, max_attempts: MAX_ATTEMPTS[kind], dedupe_key: dedupeKey ?? null })
+    .insert({
+      kind,
+      payload: parsed as Json,
+      max_attempts: MAX_ATTEMPTS[kind],
+      dedupe_key: dedupeKey ?? null,
+      ...(runAfter ? { run_after: runAfter } : {}),
+    })
     .select("id")
     .single();
   if (error?.code === "23505" && dedupeKey) return null;

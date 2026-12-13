@@ -1,6 +1,4 @@
 import "server-only";
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { serverEnv } from "@/lib/env";
 import { ProjectSpecSchema, validateSpecInvariants, type ProjectSpec } from "./schema";
 
@@ -12,13 +10,6 @@ export type GenerationContext = {
   /** Projetos já feitos ou recusados, para não repetir domínio/stack. */
   history: { title: string; status: string; stack: string[] }[];
   rerollIndex: number;
-};
-
-export type GenerationResult = {
-  spec: ProjectSpec;
-  model: string;
-  inputTokens: number;
-  outputTokens: number;
 };
 
 export class SpecGenerationError extends Error {
@@ -45,6 +36,8 @@ Regras:
 - Milestones: 3 a 8, em ordem de entrega incremental. O primeiro deve terminar com o esqueleto rodando no CI e com deploy.
 - Cada milestone precisa de critérios de aceite verificáveis por máquina. Use evidenceKind repository, ci, deploy ou acceptance_test como critérios obrigatórios. llm_review serve só como critério complementar de qualidade e nunca pode ser o único obrigatório de um milestone.
 - Critérios de aceite precisam ser objetivos: rotas, status HTTP, comportamento observável, cobertura mínima, nunca "código limpo" ou "boa UX" sem métrica.
+- acceptance_test é executado pela plataforma com requisições HTTP contra o deploy: só use quando o cenário puder ser provado chamando rotas do contrato \`api\` (inclua rotas públicas de health, cadastro e login quando o fluxo exigir autenticação). Para comportamento de interface, use ci (testes E2E no CI do dev).
+- deploy é verificado por health check: a raiz da URL pública responde sem erro e as rotas GET públicas sem parâmetro do contrato existem.
 - difficulty de 1 a 5, coerente com o nível do desenvolvedor (um pouco acima do conforto dele).`;
 
 function buildUserPrompt(ctx: GenerationContext): string {
@@ -67,65 +60,22 @@ ${ctx.rerollIndex > 0 ? `Esta é a tentativa ${ctx.rerollIndex + 1}: o desenvolv
 Gere o spec completo do próximo projeto.`;
 }
 
-let client: Anthropic | null = null;
-function anthropic(): Anthropic {
-  if (!client) client = new Anthropic({ apiKey: serverEnv().ANTHROPIC_API_KEY, timeout: 15 * 60 * 1000 });
-  return client;
+/** Parâmetros da geração do spec (enviada via Message Batches pelo job). */
+export function buildSpecRequest(ctx: GenerationContext, customId: string) {
+  return {
+    customId,
+    schema: ProjectSpecSchema,
+    system: SYSTEM_PROMPT,
+    user: buildUserPrompt(ctx),
+    model: serverEnv().SPEC_MODEL,
+    effort: "high" as const,
+    maxTokens: 64000,
+  };
 }
 
-/**
- * Gera o spec com structured outputs (JSON Schema derivado do Zod).
- * Streaming evita timeout HTTP em saídas grandes; finalMessage() já devolve o objeto parseado.
- */
-export async function generateProjectSpec(ctx: GenerationContext): Promise<GenerationResult> {
-  const model = serverEnv().SPEC_MODEL;
-
-  let message;
-  try {
-    const stream = anthropic().messages.stream({
-      model,
-      max_tokens: 64000,
-      thinking: { type: "adaptive" },
-      output_config: { effort: "high", format: zodOutputFormat(ProjectSpecSchema) },
-      system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: buildUserPrompt(ctx) }],
-    });
-    message = await stream.finalMessage();
-  } catch (error) {
-    if (error instanceof Anthropic.RateLimitError) {
-      throw new SpecGenerationError("Limite de uso da API atingido. Tente de novo em alguns minutos.", true);
-    }
-    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-      throw new SpecGenerationError("Credencial da Claude API inválida no servidor.", false);
-    }
-    if (error instanceof Anthropic.APIConnectionError) {
-      throw new SpecGenerationError("Falha de conexão com a Claude API.", true);
-    }
-    if (error instanceof Anthropic.APIError) {
-      throw new SpecGenerationError(`Claude API retornou erro ${error.status ?? "desconhecido"}.`, true);
-    }
-    throw error;
-  }
-
-  if (message.stop_reason === "refusal") {
-    throw new SpecGenerationError("O modelo recusou gerar este projeto. Gere outra proposta.", true);
-  }
-  if (message.stop_reason === "max_tokens") {
-    throw new SpecGenerationError("O spec excedeu o limite de tamanho. Gere outra proposta.", true);
-  }
-
-  const spec = message.parsed_output;
-  if (!spec) throw new SpecGenerationError("A resposta não seguiu o schema do spec.", true);
-
+/** Regras de domínio sobre o spec já parseado. Spec inválido: gera de novo. */
+export function assertValidSpec(spec: ProjectSpec): ProjectSpec {
   const problems = validateSpecInvariants(spec);
-  if (problems.length > 0) {
-    throw new SpecGenerationError(`Spec inválido: ${problems.join("; ")}.`, true);
-  }
-
-  return {
-    spec,
-    model: message.model,
-    inputTokens: message.usage.input_tokens,
-    outputTokens: message.usage.output_tokens,
-  };
+  if (problems.length > 0) throw new SpecGenerationError(`Spec inválido: ${problems.join("; ")}.`, true);
+  return spec;
 }

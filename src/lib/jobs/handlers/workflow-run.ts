@@ -6,6 +6,7 @@ import { enqueueJob } from "../queue";
 import { PermanentJobError, RetryableJobError, type JobPayload } from "../types";
 
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const ACCEPTANCE_DELAY_SECONDS = 180;
 
 function wrapGithubError(error: unknown): never {
   if (error instanceof GithubApiError) {
@@ -23,9 +24,17 @@ export async function handleWorkflowRun(payload: JobPayload<"github_workflow_run
   if (!ctx) return;
   if (payload.headBranch !== ctx.defaultBranch) return;
 
-  // CI verde na branch padrão dispara a revisão de código do commit (dedupe por projeto).
+  // CI verde na branch padrão dispara a revisão do commit e, se houver critérios de aceite,
+  // os testes contra o deploy depois de uma folga para o deploy automático terminar.
   if (payload.conclusion === "success") {
     await enqueueJob("llm_review", { projectId: ctx.projectId, headSha: payload.headSha }, { dedupeKey: `llm_review:${ctx.projectId}` });
+    if (ctx.criteria.some((c) => c.evidence_kind === "acceptance_test")) {
+      await enqueueJob(
+        "run_acceptance",
+        { projectId: ctx.projectId, milestoneId: ctx.milestoneId },
+        { dedupeKey: `run_acceptance:${ctx.milestoneId}`, delaySeconds: ACCEPTANCE_DELAY_SECONDS },
+      );
+    }
   }
 
   const ciCriteria = ctx.criteria.filter((c) => c.evidence_kind === "ci");
