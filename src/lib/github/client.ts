@@ -75,7 +75,7 @@ export async function installationRequest<T>(installationId: number, path: strin
   return request<T>(path, await installationToken(installationId), init);
 }
 
-/** Baixa um binário (ex.: zip de artifact). O GitHub responde 302 para storage assinado. */
+/** Baixa um binário (zip de artifact ou zipball) com teto de tamanho. O GitHub responde 302 para storage assinado. */
 export async function installationDownload(installationId: number, path: string, maxBytes: number): Promise<Uint8Array> {
   const token = await installationToken(installationId);
   const res = await fetch(`${API}${path}`, {
@@ -86,9 +86,31 @@ export async function installationDownload(installationId: number, path: string,
   });
   if (!res.ok) throw new GithubApiError(`GitHub download ${path} -> ${res.status}`, res.status);
   const length = Number(res.headers.get("content-length") ?? 0);
-  if (length > maxBytes) throw new GithubApiError(`Artifact grande demais (${length} bytes)`, 413);
-  const buffer = new Uint8Array(await res.arrayBuffer());
-  if (buffer.byteLength > maxBytes) throw new GithubApiError(`Artifact grande demais (${buffer.byteLength} bytes)`, 413);
+  if (length > maxBytes) {
+    await res.body?.cancel();
+    throw new GithubApiError(`Download grande demais (${length} bytes)`, 413);
+  }
+  // zipball vem sem content-length: lê em streaming e aborta ao passar do limite.
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new GithubApiError(`Download grande demais (> ${maxBytes} bytes)`, 413);
+    }
+    chunks.push(value);
+  }
+  const buffer = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
   return buffer;
 }
 

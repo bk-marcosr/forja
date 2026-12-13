@@ -53,6 +53,10 @@ export type Database = {
           completed_at: string | null;
           abandoned_at: string | null;
           abandon_reason: string | null;
+          deploy_url: string | null;
+          deploy_checked_at: string | null;
+          deploy_healthy: boolean | null;
+          deploy_last_result: Json | null;
           created_at: string;
           updated_at: string;
         };
@@ -70,6 +74,10 @@ export type Database = {
           completed_at?: string | null;
           abandoned_at?: string | null;
           abandon_reason?: string | null;
+          deploy_url?: string | null;
+          deploy_checked_at?: string | null;
+          deploy_healthy?: boolean | null;
+          deploy_last_result?: Json | null;
         };
         Update: Partial<Database["public"]["Tables"]["projects"]["Insert"]>;
         Relationships: [
@@ -290,10 +298,72 @@ export type Database = {
           last_error: string | null;
           created_at: string;
           finished_at: string | null;
+          dedupe_key: string | null;
         };
-        Insert: { kind: string; payload?: Json; max_attempts?: number; run_after?: string };
+        Insert: { kind: string; payload?: Json; max_attempts?: number; run_after?: string; dedupe_key?: string | null };
         Update: Partial<Database["public"]["Tables"]["jobs"]["Insert"]>;
         Relationships: [];
+      };
+      reviews: {
+        Row: {
+          id: string;
+          project_id: string;
+          milestone_id: string;
+          head_sha: string;
+          model: string;
+          result: Json;
+          created_at: string;
+        };
+        Insert: { id?: string; project_id: string; milestone_id: string; head_sha: string; model: string; result: Json };
+        Update: Partial<Database["public"]["Tables"]["reviews"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "reviews_milestone_id_fkey";
+            columns: ["milestone_id"];
+            isOneToOne: false;
+            referencedRelation: "milestones";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "reviews_project_id_fkey";
+            columns: ["project_id"];
+            isOneToOne: false;
+            referencedRelation: "projects";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      checkins: {
+        Row: {
+          id: string;
+          project_id: string;
+          day: string;
+          user_note: string | null;
+          result: Json | null;
+          model: string | null;
+          generation_count: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          project_id: string;
+          day: string;
+          user_note?: string | null;
+          result?: Json | null;
+          model?: string | null;
+          generation_count?: number;
+        };
+        Update: Partial<Database["public"]["Tables"]["checkins"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "checkins_project_id_fkey";
+            columns: ["project_id"];
+            isOneToOne: false;
+            referencedRelation: "projects";
+            referencedColumns: ["id"];
+          },
+        ];
       };
     };
     Views: { [_ in never]: never };
@@ -315,6 +385,10 @@ export type Database = {
       complete_job: { Args: { p_job_id: number }; Returns: undefined };
       fail_job: { Args: { p_job_id: number; p_error: string; p_retryable: boolean }; Returns: boolean };
       evaluate_milestone_gate: { Args: { p_milestone_id: string }; Returns: string };
+      enqueue_periodic_jobs: {
+        Args: { p_deploy_interval?: string; p_timezone?: string; p_checkin_hour?: number };
+        Returns: number;
+      };
     };
     Enums: {
       skill_level: SkillLevel;

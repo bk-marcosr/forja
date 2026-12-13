@@ -15,10 +15,12 @@ import {
   rejectAndReroll,
   toggleTask,
 } from "@/lib/projects/service";
+import { recheckDeploy, requestReview, saveCheckinNote, setDeployUrl } from "@/lib/projects/tracking";
 import { linkRepository } from "@/lib/github/installations";
 import { runWorker } from "@/lib/jobs/worker";
 
-export type ActionState = { error: string | null };
+/** notice: mensagem de sucesso; poll: a página deve se atualizar até o job em background terminar. */
+export type ActionState = { error: string | null; notice?: string | null; poll?: boolean };
 
 function toActionError(error: unknown, scope: string): ActionState {
   if (error instanceof DomainError) return { error: error.message };
@@ -163,6 +165,64 @@ export async function linkRepo(_prev: ActionState, formData: FormData): Promise<
   }
   revalidatePath(`/projects/${projectId.data}`);
   return { error: null };
+}
+
+export async function saveDeployUrl(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  let scheduled: boolean;
+  try {
+    scheduled = await setDeployUrl(userId, projectId.data, String(formData.get("deployUrl") ?? ""));
+  } catch (error) {
+    return toActionError(error, "deploy-url");
+  }
+  if (scheduled) kickWorker();
+  revalidatePath(`/projects/${projectId.data}`);
+  return scheduled ? { error: null, notice: "URL salva. Verificando o deploy...", poll: true } : { error: null, notice: "URL removida." };
+}
+
+export async function recheckDeployNow(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  try {
+    await recheckDeploy(userId, projectId.data);
+  } catch (error) {
+    return toActionError(error, "deploy-recheck");
+  }
+  kickWorker();
+  return { error: null, notice: "Verificação agendada.", poll: true };
+}
+
+export async function requestReviewNow(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  try {
+    await requestReview(userId, projectId.data);
+  } catch (error) {
+    return toActionError(error, "review");
+  }
+  kickWorker();
+  return { error: null, notice: "Revisão agendada. Leva alguns minutos.", poll: true };
+}
+
+export async function saveDailyNote(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const userId = await requireUserId();
+  const projectId = IdSchema.safeParse(formData.get("projectId"));
+  if (!projectId.success) return { error: "Projeto inválido." };
+  let scheduled: boolean;
+  try {
+    scheduled = await saveCheckinNote(userId, projectId.data, String(formData.get("note") ?? ""));
+  } catch (error) {
+    return toActionError(error, "checkin-note");
+  }
+  if (scheduled) kickWorker();
+  revalidatePath(`/projects/${projectId.data}`);
+  return scheduled
+    ? { error: null, notice: "Nota salva. Atualizando o check-in...", poll: true }
+    : { error: null, notice: "Nota salva. Limite de check-ins de hoje atingido; ela entra no de amanhã." };
 }
 
 export async function signOut(): Promise<void> {

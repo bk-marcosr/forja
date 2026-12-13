@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
+import { serverEnv } from "@/lib/env";
 import { runWorker } from "@/lib/jobs/worker";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export const maxDuration = 800;
 
@@ -16,8 +18,13 @@ function authorized(request: NextRequest): boolean {
 async function handle(request: NextRequest) {
   if (!authorized(request)) return NextResponse.json({ error: "não autorizado" }, { status: 401 });
   try {
+    // Agenda health checks e check-ins vencidos; falha aqui não impede o worker.
+    const { data: scheduled, error } = await createAdminClient().rpc("enqueue_periodic_jobs", {
+      p_timezone: serverEnv().APP_TIMEZONE,
+    });
+    if (error) console.error("[jobs/run] enqueue_periodic_jobs", error);
     const result = await runWorker({ limit: 5 });
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, scheduled: scheduled ?? 0 });
   } catch (error) {
     console.error("[jobs/run]", error);
     return NextResponse.json({ error: "falha no worker" }, { status: 500 });

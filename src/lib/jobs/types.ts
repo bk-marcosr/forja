@@ -17,6 +17,13 @@ export const JobPayloads = {
     ref: z.string(),
     commits: z.array(z.object({ id: z.string(), message: z.string(), url: z.url() })).max(100),
   }),
+  check_deploy: z.object({ projectId: z.uuid() }),
+  llm_review: z.object({ projectId: z.uuid(), headSha: z.string().min(7) }),
+  daily_checkin: z.object({
+    projectId: z.uuid(),
+    day: z.iso.date(),
+    reason: z.enum(["scheduled", "note"]).default("scheduled"),
+  }),
 } as const;
 
 export type JobKind = keyof typeof JobPayloads;
