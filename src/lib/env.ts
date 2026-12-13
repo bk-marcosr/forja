@@ -7,6 +7,9 @@ const ServerEnvSchema = z.object({
   SUPABASE_SECRET_KEY: z.string().min(1),
   ANTHROPIC_API_KEY: z.string().min(1),
   SPEC_MODEL: z.string().default("claude-opus-5-5"),
+  REVIEW_MODEL: z.string().default("claude-opus-5-5"),
+  CHECKIN_MODEL: z.string().default("claude-opus-5-5"),
+  APP_TIMEZONE: z.string().default("America/Belem"),
 });
 
 export type ServerEnv = z.infer<typeof ServerEnvSchema>;

@@ -12,11 +12,29 @@ import { Badge, Card, CodeBlock, Skeleton } from "@/components/ui";
 import { AbandonForm, ManualEvidenceForm, TaskToggle } from "./progress-forms";
 import { SpecView } from "./spec-view";
 import { RepositoryCard } from "./repository-card";
+import { DeployCard } from "./deploy-card";
+import { CheckinCard } from "./checkin-card";
+import { ReviewCard } from "./review-card";
 
 export const metadata = { title: "Projeto" };
 export const maxDuration = 800;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function waitingMessage(kind: string, code: string, failedLast: boolean): string {
+  switch (kind) {
+    case "ci":
+      return `${failedLast ? "Último CI falhou neste critério. " : ""}Aguardando CI verde com testes marcados [AC-${code}].`;
+    case "repository":
+      return `Aguardando commit na branch padrão citando [AC-${code}].`;
+    case "deploy":
+      return failedLast ? "O último health check do deploy falhou." : "Aguardando health check do deploy (informe a URL no card Deploy).";
+    case "llm_review":
+      return failedLast ? "A última revisão não considerou o critério cumprido." : "Aguardando revisão de código após CI verde.";
+    default:
+      return "Aguardando validação.";
+  }
+}
 
 async function loadProject(projectId: string, userId: string) {
   const supabase = await createClient();
@@ -119,17 +137,24 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
       )}
 
       {isActive && (
-        <div id="repositorio">
-          <RepositoryCard projectId={project.id} userId={userId} />
-        </div>
+        <>
+          <CheckinCard projectId={project.id} />
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div id="repositorio">
+              <RepositoryCard projectId={project.id} userId={userId} />
+            </div>
+            <DeployCard projectId={project.id} />
+          </div>
+          <ReviewCard projectId={project.id} />
+        </>
       )}
 
       {milestones.length > 0 && (
         <Card title="Milestones">
           {isActive && (
             <p className="mb-4 rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs text-muted">
-              Critérios de CI e de repositório são validados automaticamente pelo GitHub. Deploy, teste de aceite e revisão
-              ainda aceitam evidência manual até os coletores dessas fases ficarem prontos.
+              CI e repositório são validados pelo GitHub, deploy pelo health check e revisão pela LLM (que nunca aprova um
+              milestone sozinha). Teste de aceite ainda aceita evidência manual até o executor ficar pronto.
             </p>
           )}
           <ol className="space-y-4">
@@ -191,10 +216,7 @@ async function ProjectContent({ params }: { params: Promise<{ id: string }> }) {
                           {open && !passed && manual && <ManualEvidenceForm projectId={project.id} criterionId={c.id} />}
                           {open && !passed && !manual && (
                             <p className="mt-2 text-xs text-muted">
-                              {failedLast ? "Último CI falhou neste critério. " : ""}
-                              {c.evidence_kind === "ci"
-                                ? `Aguardando CI verde com testes marcados [AC-${c.code}].`
-                                : `Aguardando commit na branch padrão citando [AC-${c.code}].`}
+                              {waitingMessage(c.evidence_kind, c.code, failedLast)}
                             </p>
                           )}
                           {c.latest && typeof c.latest.payload === "object" && c.latest.payload && "runUrl" in c.latest.payload && (

@@ -11,6 +11,19 @@ export type OpenMilestoneContext = {
   criteria: { id: string; code: string; evidence_kind: string }[];
 };
 
+/** Projeto ativo → milestone aberto e seus critérios (sem depender de repo). */
+export async function loadOpenMilestoneForProject(projectId: string) {
+  const { data, error } = await createAdminClient()
+    .from("milestones")
+    .select("id, position, title, goal, acceptance_criteria(id, code, description, gherkin, evidence_kind, required), projects!inner(status)")
+    .eq("project_id", projectId)
+    .eq("status", "open")
+    .eq("projects.status", "active")
+    .maybeSingle();
+  if (error) throw new Error(`Falha ao ler milestone: ${error.message}`);
+  return data;
+}
+
 /** Repo vinculado → projeto ativo → milestone aberto e seus critérios. null se nada a validar. */
 export async function loadOpenMilestoneForRepo(repoId: number): Promise<OpenMilestoneContext | null> {
   const db = createAdminClient();
@@ -41,7 +54,13 @@ export async function loadOpenMilestoneForRepo(repoId: number): Promise<OpenMile
   };
 }
 
-export type EvidenceInput = { criterionId: string; kind: "ci" | "repository"; passed: boolean; source: string; payload: Json };
+export type EvidenceInput = {
+  criterionId: string;
+  kind: "ci" | "repository" | "deploy" | "acceptance_test" | "llm_review";
+  passed: boolean;
+  source: string;
+  payload: Json;
+};
 
 /** Grava evidências de forma idempotente (unique criterion_id+source) e reavalia o gate. */
 export async function recordEvidenceAndEvaluate(milestoneId: string, items: EvidenceInput[]): Promise<void> {

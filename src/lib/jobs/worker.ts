@@ -4,6 +4,9 @@ import { JobPayloads, type JobKind } from "./types";
 import { handleGenerateSpec, onGenerateSpecDead } from "./handlers/generate-spec";
 import { handleWorkflowRun } from "./handlers/workflow-run";
 import { handlePush } from "./handlers/push";
+import { handleCheckDeploy } from "./handlers/check-deploy";
+import { handleLlmReview } from "./handlers/llm-review";
+import { handleDailyCheckin } from "./handlers/daily-checkin";
 
 type Handler = (payload: unknown) => Promise<void>;
 
@@ -14,6 +17,9 @@ const HANDLERS: Record<JobKind, { run: Handler; onDead?: Handler }> = {
   },
   github_workflow_run: { run: (p) => handleWorkflowRun(JobPayloads.github_workflow_run.parse(p)) },
   github_push: { run: (p) => handlePush(JobPayloads.github_push.parse(p)) },
+  check_deploy: { run: (p) => handleCheckDeploy(JobPayloads.check_deploy.parse(p)) },
+  llm_review: { run: (p) => handleLlmReview(JobPayloads.llm_review.parse(p)) },
+  daily_checkin: { run: (p) => handleDailyCheckin(JobPayloads.daily_checkin.parse(p)) },
 };
 
 function isKnownKind(kind: string): kind is JobKind {

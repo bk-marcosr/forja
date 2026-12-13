@@ -67,7 +67,7 @@ export async function expireStaleGeneration(userId: string): Promise<void> {
   if (error) console.error("[expire-stale-generation]", error);
 }
 
-async function getOwnedProject(projectId: string, userId: string) {
+export async function getOwnedProject(projectId: string, userId: string) {
   const db = createAdminClient();
   const { data, error } = await db
     .from("projects")
@@ -163,15 +163,15 @@ export async function toggleTask(taskId: string, userId: string, done: boolean):
 }
 
 /** Tipos com coletor automático: não aceitam evidência manual. */
-export const AUTOMATED_EVIDENCE_KINDS = ["ci", "repository"] as const;
+export const AUTOMATED_EVIDENCE_KINDS = ["ci", "repository", "deploy", "llm_review"] as const;
 
 export function acceptsManualEvidence(kind: string): boolean {
   return !(AUTOMATED_EVIDENCE_KINDS as readonly string[]).includes(kind);
 }
 
 /**
- * Evidência manual: só para critérios cujo coletor ainda não existe
- * (deploy, acceptance_test, llm_review). CI e repositório vêm do GitHub.
+ * Evidência manual: só para critérios cujo coletor ainda não existe (acceptance_test).
+ * CI e repositório vêm do GitHub, deploy do health check e llm_review da revisão.
  */
 export async function confirmCriterionManually(criterionId: string, userId: string, note: string): Promise<void> {
   const db = createAdminClient();
@@ -183,7 +183,7 @@ export async function confirmCriterionManually(criterionId: string, userId: stri
   if (error) throw new Error(`Falha ao ler critério: ${error.message}`);
   if (!criterion) throw new DomainError("Critério não encontrado.");
   if (!acceptsManualEvidence(criterion.evidence_kind)) {
-    throw new DomainError("Este critério é validado automaticamente pelo GitHub (CI ou commits).");
+    throw new DomainError("Este critério é validado automaticamente pela Forja.");
   }
   const milestone = await getOpenMilestoneForUser(criterion.milestone_id, userId);
 

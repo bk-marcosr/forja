@@ -2,6 +2,7 @@ import "server-only";
 import { GithubApiError, installationDownload, installationRequest, type Artifact } from "@/lib/github/client";
 import { loadOpenMilestoneForRepo, recordEvidenceAndEvaluate } from "@/lib/validation/collect";
 import { REPORT_ARTIFACT_NAME, evaluateCriteria, parseReportArchive } from "@/lib/validation/junit";
+import { enqueueJob } from "../queue";
 import { PermanentJobError, RetryableJobError, type JobPayload } from "../types";
 
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
@@ -21,6 +22,11 @@ export async function handleWorkflowRun(payload: JobPayload<"github_workflow_run
   const ctx = await loadOpenMilestoneForRepo(payload.repoId);
   if (!ctx) return;
   if (payload.headBranch !== ctx.defaultBranch) return;
+
+  // CI verde na branch padrão dispara a revisão de código do commit (dedupe por projeto).
+  if (payload.conclusion === "success") {
+    await enqueueJob("llm_review", { projectId: ctx.projectId, headSha: payload.headSha }, { dedupeKey: `llm_review:${ctx.projectId}` });
+  }
 
   const ciCriteria = ctx.criteria.filter((c) => c.evidence_kind === "ci");
   if (ciCriteria.length === 0) return;
